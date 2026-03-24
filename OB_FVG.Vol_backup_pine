@@ -1,0 +1,529 @@
+//@version=6
+indicator('Order Blocks & Fair Value Gaps with Volume & Signals', 'OB & FVG Vol', overlay = true, max_boxes_count = 500)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//CONSTANTS & STRINGS & INPUTS
+//---------------------------------------------------------------------------------------------------------------------{
+BULLISH_LEG = 1
+BEARISH_LEG = 0
+
+BULLISH = +1
+BEARISH = -1
+
+GREEN = #089981
+RED = #F23645
+MONO_BULLISH = #b2b5be
+MONO_BEARISH = #5d606b
+
+HISTORICAL = 'Historical'
+PRESENT = 'Present'
+
+COLORED = 'Colored'
+MONOCHROME = 'Monochrome'
+
+ATR = 'Atr'
+RANGE = 'Cumulative Mean Range'
+
+CLOSE = 'Close'
+HIGHLOW = 'High/Low'
+
+SMART_GROUP = 'Smart Money Concepts'
+BLOCKS_GROUP = 'Order Blocks'
+GAPS_GROUP = 'Fair Value Gaps'
+VOL_GROUP = 'Volume Settings'
+SR_GROUP = 'Support & Resistance (Volume)' 
+
+modeTooltip = 'Allows to display historical or only the recent ones'
+styleTooltip = 'Indicator color theme'
+showInternalOrderBlocksTooltip = 'Display internal order blocks on the chart\n\nNumber of internal order blocks to display on the chart'
+showSwingOrderBlocksTooltip = 'Display swing order blocks on the chart\n\nNumber of swing order blocks to display on the chart'
+orderBlockFilterTooltip = 'Method used to filter out volatile order blocks \n\nIt is recommended to use the cumulative mean range method when a low amount of data is available'
+orderBlockMitigationTooltip = 'Select what values to use for order block mitigation'
+showFairValueGapsTooltip = 'Display fair values gaps on the chart'
+fairValueGapsThresholdTooltip = 'Filter out non significant fair value gaps'
+fairValueGapsTimeframeTooltip = 'Fair value gaps timeframe'
+fairValueGapsExtendTooltip = 'Determine how many bars to extend the Fair Value Gap boxes on chart'
+
+modeInput = input.string(HISTORICAL, 'Mode', group = SMART_GROUP, tooltip = modeTooltip, options = [HISTORICAL, PRESENT])
+styleInput = input.string(COLORED, 'Style', group = SMART_GROUP, tooltip = styleTooltip, options = [COLORED, MONOCHROME])
+
+swingsLengthInput = input.int(50, 'Swing Length', group = SMART_GROUP, minval = 10)
+
+showInternalOrderBlocksInput = input(true, 'Internal Order Blocks', group = BLOCKS_GROUP, tooltip = showInternalOrderBlocksTooltip, inline = 'iob')
+internalOrderBlocksSizeInput = input.int(5, '', group = BLOCKS_GROUP, minval = 1, maxval = 20, inline = 'iob')
+showSwingOrderBlocksInput = input(false, 'Swing Order Blocks', group = BLOCKS_GROUP, tooltip = showSwingOrderBlocksTooltip, inline = 'ob')
+swingOrderBlocksSizeInput = input.int(5, '', group = BLOCKS_GROUP, minval = 1, maxval = 20, inline = 'ob')
+orderBlockFilterInput = input.string('Atr', 'Order Block Filter', group = BLOCKS_GROUP, tooltip = orderBlockFilterTooltip, options = [ATR, RANGE])
+orderBlockMitigationInput = input.string(HIGHLOW, 'Order Block Mitigation', group = BLOCKS_GROUP, tooltip = orderBlockMitigationTooltip, options = [CLOSE, HIGHLOW])
+internalBullishOrderBlockColor = input.color(color.new(#3179f5, 80), 'Internal Bullish OB', group = BLOCKS_GROUP)
+internalBearishOrderBlockColor = input.color(color.new(#f77c80, 80), 'Internal Bearish OB', group = BLOCKS_GROUP)
+swingBullishOrderBlockColor = input.color(color.new(#1848cc, 80), 'Bullish OB', group = BLOCKS_GROUP)
+swingBearishOrderBlockColor = input.color(color.new(#b22833, 80), 'Bearish OB', group = BLOCKS_GROUP)
+
+showFairValueGapsInput = input(false, 'Fair Value Gaps', group = GAPS_GROUP, tooltip = showFairValueGapsTooltip)
+fairValueGapsThresholdInput = input(true, 'Auto Threshold', group = GAPS_GROUP, tooltip = fairValueGapsThresholdTooltip)
+fairValueGapsTimeframeInput = input.timeframe('', 'Timeframe', group = GAPS_GROUP, tooltip = fairValueGapsTimeframeTooltip)
+fairValueGapsBullColorInput = input.color(color.new(#00ff68, 70), 'Bullish FVG', group = GAPS_GROUP)
+fairValueGapsBearColorInput = input.color(color.new(#ff0008, 70), 'Bearish FVG', group = GAPS_GROUP)
+fairValueGapsExtendInput = input.int(1, 'Extend FVG', group = GAPS_GROUP, tooltip = fairValueGapsExtendTooltip, minval = 0)
+
+// [NEW] Volume Inputs
+showVolumeText = input.bool(true, 'Show Volume Text', group = VOL_GROUP)
+vol_len = input.int(20, 'Volume Filter Length', minval = 1, group = VOL_GROUP)
+filterByVolume = input.bool(false, 'Filter Low Volume Zones', tooltip = 'Only show zones with volume higher than average. Applies to Order Blocks.', group = VOL_GROUP)
+
+// [NEW] Support & Resistance Inputs (from SP_RS)
+showSR = input.bool(true, 'Show Volume S/R', group = SR_GROUP)
+sr_lookback = input.int(21, 'S/R Lookback Period', minval = 1, group = SR_GROUP)
+sr_vol_len = input.int(2, 'S/R Volume Filter Length', group = SR_GROUP) 
+sr_box_width = input.float(1.0, 'S/R Box Width', step=0.1, group=SR_GROUP)
+
+
+//---------------------------------------------------------------------------------------------------------------------}
+//DATA STRUCTURES & VARIABLES
+//---------------------------------------------------------------------------------------------------------------------{
+
+// Volume Calculation Function (Shared)
+upAndDownVolume() =>
+    posVol = 0.0
+    negVol = 0.0
+
+    var isBuyVolume = true
+
+    switch 
+        close > open => 
+    	    isBuyVolume := true
+    	    isBuyVolume
+        close < open => 
+    	    isBuyVolume := false
+    	    isBuyVolume
+
+    if isBuyVolume
+        posVol := posVol + volume
+        posVol
+    else
+        negVol := negVol - volume
+        negVol
+
+    posVol + negVol
+
+// Calculate Volume for current bar
+currentVolume = upAndDownVolume()
+// Volume thresholds for Order Blocks (using standard 20 length)
+vol_hi = ta.highest(math.abs(currentVolume), vol_len) 
+vol_lo = ta.lowest(math.abs(currentVolume), vol_len)
+vol_avg = ta.ema(math.abs(currentVolume), 50)
+
+
+// Alert Types
+type alerts
+    bool internalBullishOrderBlock = false
+    bool internalBearishOrderBlock = false
+    bool swingBullishOrderBlock = false
+    bool swingBearishOrderBlock = false
+    bool bullishFairValueGap = false
+    bool bearishFairValueGap = false
+
+type fairValueGap
+    float top
+    float bottom
+    int bias
+    box topBox
+    box bottomBox
+    float volume
+
+type trend
+    int bias
+
+type pivot
+    float currentLevel
+    float lastLevel
+    bool crossed
+    int barTime = time
+    int barIndex = bar_index
+    float volume
+
+type orderBlock
+    float barHigh
+    float barLow
+    int barTime
+    int bias
+    float volume
+
+var pivot swingHigh = pivot.new(na, na, false, volume = 0.0)
+var pivot swingLow = pivot.new(na, na, false, volume = 0.0)
+var pivot internalHigh = pivot.new(na, na, false, volume = 0.0)
+var pivot internalLow = pivot.new(na, na, false, volume = 0.0)
+var trend swingTrend = trend.new(0)
+var trend internalTrend = trend.new(0)
+var array<fairValueGap> fairValueGaps = array.new<fairValueGap>()
+var array<float> parsedHighs = array.new<float>()
+var array<float> parsedLows = array.new<float>()
+var array<float> highs = array.new<float>()
+var array<float> lows = array.new<float>()
+var array<int> times = array.new<int>()
+var array<float> volumes = array.new<float>()
+var array<orderBlock> swingOrderBlocks = array.new<orderBlock>()
+var array<orderBlock> internalOrderBlocks = array.new<orderBlock>()
+var array<box> swingOrderBlocksBoxes = array.new<box>()
+var array<box> internalOrderBlocksBoxes = array.new<box>()
+
+var fairValueGapBullishColor = styleInput == MONOCHROME ? color.new(MONO_BULLISH, 70) : fairValueGapsBullColorInput
+var fairValueGapBearishColor = styleInput == MONOCHROME ? color.new(MONO_BEARISH, 70) : fairValueGapsBearColorInput
+var alerts currentAlerts = alerts.new()
+
+if barstate.isfirst
+    if showSwingOrderBlocksInput
+        for index = 1 to swingOrderBlocksSizeInput by 1
+            swingOrderBlocksBoxes.push(box.new(na, na, na, na, xloc = xloc.bar_time, extend = extend.right))
+    if showInternalOrderBlocksInput
+        for index = 1 to internalOrderBlocksSizeInput by 1
+            internalOrderBlocksBoxes.push(box.new(na, na, na, na, xloc = xloc.bar_time, extend = extend.right))
+
+bearishOrderBlockMitigationSource = orderBlockMitigationInput == CLOSE ? close : high
+bullishOrderBlockMitigationSource = orderBlockMitigationInput == CLOSE ? close : low
+atrMeasure = ta.atr(200)
+volatilityMeasure = orderBlockFilterInput == ATR ? atrMeasure : ta.cum(ta.tr) / bar_index
+highVolatilityBar = high - low >= 2 * volatilityMeasure
+parsedHigh = highVolatilityBar ? low : high
+parsedLow = highVolatilityBar ? high : low
+
+parsedHighs.push(parsedHigh)
+parsedLows.push(parsedLow)
+highs.push(high)
+lows.push(low)
+times.push(time)
+volumes.push(currentVolume)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//USER-DEFINED FUNCTIONS
+//---------------------------------------------------------------------------------------------------------------------{
+
+leg(int size) =>
+    var leg = 0
+    newLegHigh = high[size] > ta.highest(size)
+    newLegLow = low[size] < ta.lowest(size)
+
+    if newLegHigh
+        leg := BEARISH_LEG
+        leg
+    else if newLegLow
+        leg := BULLISH_LEG
+        leg
+    leg
+
+startOfNewLeg(int leg) =>
+    ta.change(leg) != 0
+
+startOfBearishLeg(int leg) =>
+    ta.change(leg) == -1
+
+startOfBullishLeg(int leg) =>
+    ta.change(leg) == +1
+
+getCurrentStructure(int size, bool internal = false) =>
+    currentLeg = leg(size)
+    newPivot = startOfNewLeg(currentLeg)
+    pivotLow = startOfBullishLeg(currentLeg)
+    pivotHigh = startOfBearishLeg(currentLeg)
+
+    if newPivot
+        if pivotLow
+            pivot p_ivot = internal ? internalLow : swingLow
+
+            p_ivot.lastLevel := p_ivot.currentLevel
+            p_ivot.currentLevel := low[size]
+            p_ivot.crossed := false
+            p_ivot.barTime := time[size]
+            p_ivot.barIndex := bar_index[size]
+            p_ivot.volume := currentVolume[size] 
+            p_ivot.barIndex
+        else
+            pivot p_ivot = internal ? internalHigh : swingHigh
+
+            p_ivot.lastLevel := p_ivot.currentLevel
+            p_ivot.currentLevel := high[size]
+            p_ivot.crossed := false
+            p_ivot.barTime := time[size]
+            p_ivot.barIndex := bar_index[size]
+            p_ivot.volume := currentVolume[size] 
+            p_ivot.barIndex
+
+deleteOrderBlocks(bool internal = false) =>
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+
+    for [index, eachOrderBlock] in orderBlocks
+        bool crossedOderBlock = false
+
+        // [Refined] Breakout Logic: High > Top AND Close > Top
+        if eachOrderBlock.bias == BEARISH and high > eachOrderBlock.barHigh and close > eachOrderBlock.barHigh
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBearishOrderBlock := true
+            else
+                currentAlerts.swingBearishOrderBlock := true
+
+        // [Refined] Breakout Logic: Low < Bottom AND Close < Bottom
+        if eachOrderBlock.bias == BULLISH and low < eachOrderBlock.barLow and close < eachOrderBlock.barLow
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBullishOrderBlock := true
+            else
+                currentAlerts.swingBullishOrderBlock := true
+        
+        if crossedOderBlock
+            orderBlocks.remove(index)
+
+storeOrdeBlock(pivot p_ivot, bool internal = false, int bias) =>
+    if not internal and showSwingOrderBlocksInput or internal and showInternalOrderBlocksInput
+
+        array<float> a_rray = na
+        int parsedIndex = na
+
+        if bias == BEARISH
+            a_rray := parsedHighs.slice(p_ivot.barIndex, bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.max())
+            parsedIndex
+        else
+            a_rray := parsedLows.slice(p_ivot.barIndex, bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.min())
+            parsedIndex
+
+        float obVol = volumes.get(parsedIndex)
+
+        orderBlock o_rderBlock = orderBlock.new(parsedHighs.get(parsedIndex), parsedLows.get(parsedIndex), times.get(parsedIndex), bias, obVol)
+        array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+
+        if orderBlocks.size() >= 100
+            orderBlocks.pop()
+        orderBlocks.unshift(o_rderBlock)
+
+drawOrderBlocks(bool internal, float volLimit) =>
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+    orderBlocksSize = orderBlocks.size()
+
+    if orderBlocksSize > 0
+        maxOrderBlocks = internal ? internalOrderBlocksSizeInput : swingOrderBlocksSizeInput
+        array<orderBlock> parsedOrdeBlocks = orderBlocks.slice(0, math.min(maxOrderBlocks, orderBlocksSize))
+        array<box> b_oxes = internal ? internalOrderBlocksBoxes : swingOrderBlocksBoxes
+        
+        for [index, eachOrderBlock] in parsedOrdeBlocks
+            bool showBlock = not filterByVolume or math.abs(eachOrderBlock.volume) >= volLimit
+
+            if showBlock
+                orderBlockColor = styleInput == MONOCHROME ? eachOrderBlock.bias == BEARISH ? color.new(MONO_BEARISH, 80) : color.new(MONO_BULLISH, 80) : internal ? eachOrderBlock.bias == BEARISH ? internalBearishOrderBlockColor : internalBullishOrderBlockColor : eachOrderBlock.bias == BEARISH ? swingBearishOrderBlockColor : swingBullishOrderBlockColor
+    
+                box b_ox = b_oxes.get(index)
+                b_ox.set_top_left_point(chart.point.new(eachOrderBlock.barTime, na, eachOrderBlock.barHigh))
+                b_ox.set_bottom_right_point(chart.point.new(last_bar_time, na, eachOrderBlock.barLow))
+                b_ox.set_border_color(internal ? na : orderBlockColor)
+                b_ox.set_bgcolor(orderBlockColor)
+                
+                if showVolumeText
+                    b_ox.set_text("Vol: " + str.tostring(math.round(eachOrderBlock.volume, 2)))
+                    b_ox.set_text_color(color.white)
+                    b_ox.set_text_size(size.small)
+
+displayStructure(bool internal = false) =>
+    pivot p_ivot = internal ? internalHigh : swingHigh
+    trend t_rend = internal ? internalTrend : swingTrend
+
+    if ta.crossover(close, p_ivot.currentLevel) and not p_ivot.crossed
+        p_ivot.crossed := true
+        t_rend.bias := BULLISH
+
+        if internal and showInternalOrderBlocksInput or not internal and showSwingOrderBlocksInput
+            storeOrdeBlock(p_ivot, internal, BULLISH)
+
+    p_ivot := internal ? internalLow : swingLow
+
+    if ta.crossunder(close, p_ivot.currentLevel) and not p_ivot.crossed
+        p_ivot.crossed := true
+        t_rend.bias := BEARISH
+
+        if internal and showInternalOrderBlocksInput or not internal and showSwingOrderBlocksInput
+            storeOrdeBlock(p_ivot, internal, BEARISH)
+
+fairValueGapBox(leftTime, rightTime, topPrice, bottomPrice, boxColor, volString) =>
+    b = box.new(chart.point.new(leftTime, na, topPrice), chart.point.new(rightTime + fairValueGapsExtendInput * (time - time[1]), na, bottomPrice), xloc = xloc.bar_time, border_color = boxColor, bgcolor = boxColor)
+    if showVolumeText
+        b.set_text(volString)
+        b.set_text_color(color.white)
+        b.set_text_size(size.small)
+    b
+
+deleteFairValueGaps() =>
+    for [index, eachFairValueGap] in fairValueGaps
+        bool breakout = false
+        
+        // [Refined] FVG Breakout: Low < Bottom AND Close < Bottom (for Bullish FVG fail)
+        if eachFairValueGap.bias == BULLISH and low < eachFairValueGap.bottom and close < eachFairValueGap.bottom
+            breakout := true
+        
+        // [Refined] FVG Breakout: High > Top AND Close > Top (for Bearish FVG fail)
+        if eachFairValueGap.bias == BEARISH and high > eachFairValueGap.top and close > eachFairValueGap.top
+            breakout := true
+
+        if breakout
+            eachFairValueGap.topBox.delete()
+            eachFairValueGap.bottomBox.delete()
+            fairValueGaps.remove(index)
+
+drawFairValueGaps() =>
+    [lastClose, lastOpen, lastTime, currentHigh, currentLow, currentTime, last2High, last2Low] = request.security(syminfo.tickerid, fairValueGapsTimeframeInput, [close[1], open[1], time[1], high[0], low[0], time[0], high[2], low[2]], lookahead = barmerge.lookahead_on)
+
+    barDeltaPercent = (lastClose - lastOpen) / (lastOpen * 100)
+    newTimeframe = timeframe.change(fairValueGapsTimeframeInput)
+    threshold = fairValueGapsThresholdInput ? ta.cum(math.abs(newTimeframe ? barDeltaPercent : 0)) / bar_index * 2 : 0
+
+    bullishFairValueGap = currentLow > last2High and lastClose > last2High and barDeltaPercent > threshold and newTimeframe
+    bearishFairValueGap = currentHigh < last2Low and lastClose < last2Low and -barDeltaPercent > threshold and newTimeframe
+    
+    [s_vol] = request.security(syminfo.tickerid, fairValueGapsTimeframeInput, [volume[1]], lookahead=barmerge.lookahead_on)
+    float signedVol = (lastClose > lastOpen ? 1 : -1) * s_vol
+
+    if bullishFairValueGap
+        currentAlerts.bullishFairValueGap := true
+        volStr = "Vol: " + str.tostring(math.round(signedVol, 2))
+        fairValueGaps.unshift(fairValueGap.new(currentLow, last2High, BULLISH, fairValueGapBox(lastTime, currentTime, currentLow, math.avg(currentLow, last2High), fairValueGapBullishColor, volStr), fairValueGapBox(lastTime, currentTime, math.avg(currentLow, last2High), last2High, fairValueGapBullishColor, volStr), signedVol))
+    if bearishFairValueGap
+        currentAlerts.bearishFairValueGap := true
+        volStr = "Vol: " + str.tostring(math.round(signedVol, 2))
+        fairValueGaps.unshift(fairValueGap.new(currentHigh, last2Low, BEARISH, fairValueGapBox(lastTime, currentTime, currentHigh, math.avg(currentHigh, last2Low), fairValueGapBearishColor, volStr), fairValueGapBox(lastTime, currentTime, math.avg(currentHigh, last2Low), last2Low, fairValueGapBearishColor, volStr), signedVol))
+
+//---------------------------------------------------------------------------------------------------------------------}
+// [NEW] SUPPORT & RESISTANCE (Logic from SP_RS_volumebox)
+//---------------------------------------------------------------------------------------------------------------------{
+calcSupportResistance(src, lookback) =>
+    // Using currentVolume (already calculated)
+    Vol = currentVolume
+    sr_vol_hi = ta.highest(Vol / 2.5, sr_vol_len)
+    sr_vol_lo = ta.lowest(Vol / 2.5, sr_vol_len)
+
+    var float supportLevel = na
+    var float supportLevel_1 = na
+    var float resistanceLevel = na
+    var float resistanceLevel_1 = na
+    var box sup = na
+    var box res = na
+    var color res_color = na
+    var color sup_color = na
+
+    // Track state
+    var bool brekout_res = false
+    var bool brekout_sup = false
+    var bool res_holds = false
+    var bool sup_holds = false
+
+    pivotHigh = ta.pivothigh(src, lookback, lookback)
+    pivotLow = ta.pivotlow(src, lookback, lookback)
+    
+    atr = ta.atr(200)
+    withd = atr * sr_box_width // User input
+
+    // Find support (High Positive Volume)
+    if not na(pivotLow) and Vol > sr_vol_hi
+        supportLevel := pivotLow
+        supportLevel_1 := supportLevel - withd
+        
+        sup_color := color.from_gradient(Vol, 0, ta.highest(Vol, 25), color(na), color.new(color.green, 30))
+        
+        // Draw Box
+        sup := box.new(bar_index - lookback, supportLevel, bar_index, supportLevel_1, border_color = color.green, border_width = 1, bgcolor = sup_color, text = 'Vol: ' + str.tostring(math.round(Vol, 2)), text_color = chart.fg_color, text_size = size.small)
+
+    // Find resistance (Low Negative Volume)
+    if not na(pivotHigh) and Vol < sr_vol_lo
+        resistanceLevel := pivotHigh
+        resistanceLevel_1 := resistanceLevel + withd
+        
+        res_color := color.from_gradient(Vol, ta.lowest(Vol, 25), 0, color.new(color.red, 30), color(na))
+        
+        // Draw Box
+        res := box.new(bar_index - lookback, resistanceLevel, bar_index, resistanceLevel_1, border_color = color.red, border_width = 1, bgcolor = res_color, text = 'Vol: ' + str.tostring(math.round(Vol, 2)), text_color = chart.fg_color, text_size = size.small)
+
+    // Extend Boxes
+    if not na(sup)
+        sup.set_right(bar_index + 1)
+    if not na(res)
+        res.set_right(bar_index + 1)
+
+    // [Refined] Check Breaks (Signal Logic): Requires High/Low Break AND Close Break
+    // For Support Break (SELL): Low < Bottom AND Close < Bottom
+    brekout_sup := not na(supportLevel_1) and low < supportLevel_1 and close < supportLevel_1
+    
+    // For Resistance Break (BUY): High > Top AND Close > Top
+    brekout_res := not na(resistanceLevel_1) and high > resistanceLevel_1 and close > resistanceLevel_1
+
+    // Rejection logic (Holds)
+    sup_holds := ta.crossover(low, supportLevel) // Rejection at Sup
+    res_holds := ta.crossunder(high, resistanceLevel) // Rejection at Res
+
+    // Visual Updates on Break
+    if not na(sup)
+        if brekout_sup
+            sup.set_bgcolor(color.new(color.red, 80))
+            sup.set_border_color(color.red)
+            sup.set_border_style(line.style_dashed)
+        if sup_holds
+            sup.set_bgcolor(sup_color)
+            sup.set_border_color(color.green)
+            sup.set_border_style(line.style_solid)
+    
+    if not na(res)
+        if brekout_res
+            res.set_bgcolor(color.new(color.green, 80))
+            res.set_border_color(color.new(color.green, 0))
+            res.set_border_style(line.style_dashed)
+        if res_holds
+            res.set_bgcolor(res_color)
+            res.set_border_color(color.new(color.red, 0))
+            res.set_border_style(line.style_solid)
+
+    // Return status (functions needs to return something, or we can treat variables internally)
+    [brekout_res, brekout_sup, res_holds, sup_holds]
+
+//---------------------------------------------------------------------------------------------------------------------}
+//MUTABLE VARIABLES & EXECUTION
+//---------------------------------------------------------------------------------------------------------------------{
+if showFairValueGapsInput
+    deleteFairValueGaps()
+
+getCurrentStructure(swingsLengthInput, false)
+getCurrentStructure(5, true)
+
+if showInternalOrderBlocksInput
+    displayStructure(true)
+
+if showSwingOrderBlocksInput
+    displayStructure()
+
+if showInternalOrderBlocksInput
+    deleteOrderBlocks(true)
+
+if showSwingOrderBlocksInput
+    deleteOrderBlocks()
+
+if showFairValueGapsInput
+    drawFairValueGaps()
+
+if barstate.islastconfirmedhistory or barstate.islast
+    if showInternalOrderBlocksInput
+        drawOrderBlocks(true, vol_avg)
+
+    if showSwingOrderBlocksInput
+        drawOrderBlocks(false, vol_avg)
+
+// Execute SR Logic
+if showSR
+    calcSupportResistance(close, sr_lookback)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//ALERTS
+//---------------------------------------------------------------------------------------------------------------------{
+alertcondition(currentAlerts.internalBullishOrderBlock, 'Bullish Internal OB Breakout', 'Price broke bullish internal OB')
+alertcondition(currentAlerts.internalBearishOrderBlock, 'Bearish Internal OB Breakout', 'Price broke bearish internal OB')
+alertcondition(currentAlerts.swingBullishOrderBlock, 'Bullish Swing OB Breakout', 'Price broke bullish swing OB')
+alertcondition(currentAlerts.swingBearishOrderBlock, 'Bearish Swing OB Breakout', 'Price broke bearish swing OB')
+
+alertcondition(currentAlerts.bullishFairValueGap, 'Bullish FVG', 'Bullish FVG formed')
+alertcondition(currentAlerts.bearishFairValueGap, 'Bearish FVG', 'Bearish FVG formed')

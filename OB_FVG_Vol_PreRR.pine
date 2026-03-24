@@ -1,0 +1,864 @@
+//@version=6
+indicator('Order Blocks & Fair Value Gaps with Volume & Signals', 'OB_FVG_Vol', overlay = true, max_boxes_count = 500, max_lines_count=500, max_labels_count=500)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//CONSTANTS & STRINGS & INPUTS
+//---------------------------------------------------------------------------------------------------------------------{
+BULLISH_LEG = 1
+BEARISH_LEG = 0
+
+BULLISH = +1
+BEARISH = -1
+
+GREEN = #089981
+RED = #F23645
+MONO_BULLISH = #b2b5be
+MONO_BEARISH = #5d606b
+
+HISTORICAL = 'Historical'
+PRESENT = 'Present'
+
+COLORED = 'Colored'
+MONOCHROME = 'Monochrome'
+
+ATR = 'Atr'
+RANGE = 'Cumulative Mean Range'
+
+CLOSE = 'Close'
+HIGHLOW = 'High/Low'
+
+SMART_GROUP = 'Smart Money Concepts'
+BLOCKS_GROUP = 'Order Blocks'
+GAPS_GROUP = 'Fair Value Gaps'
+VOL_GROUP = 'Volume Settings'
+SR_GROUP = 'Multi-Zigzag Confluence S/R' 
+
+modeTooltip = 'Allows to display historical or only the recent ones'
+styleTooltip = 'Indicator color theme'
+showInternalOrderBlocksTooltip = 'Display internal order blocks on the chart\n\nNumber of internal order blocks to display on the chart'
+showSwingOrderBlocksTooltip = 'Display swing order blocks on the chart\n\nNumber of swing order blocks to display on the chart'
+orderBlockFilterTooltip = 'Method used to filter out volatile order blocks \n\nIt is recommended to use the cumulative mean range method when a low amount of data is available'
+orderBlockMitigationTooltip = 'Select what values to use for order block mitigation'
+showFairValueGapsTooltip = 'Display fair values gaps on the chart'
+fairValueGapsThresholdTooltip = 'Filter out non significant fair value gaps'
+fairValueGapsTimeframeTooltip = 'Fair value gaps timeframe'
+fairValueGapsExtendTooltip = 'Determine how many bars to extend the Fair Value Gap boxes on chart'
+
+modeInput = input.string(HISTORICAL, 'Mode', group = SMART_GROUP, tooltip = modeTooltip, options = [HISTORICAL, PRESENT])
+styleInput = input.string(COLORED, 'Style', group = SMART_GROUP, tooltip = styleTooltip, options = [COLORED, MONOCHROME])
+
+swingsLengthInput = input.int(50, 'Swing Length', group = SMART_GROUP, minval = 10)
+
+showInternalOrderBlocksInput = input(true, 'Internal Order Blocks', group = BLOCKS_GROUP, tooltip = showInternalOrderBlocksTooltip, inline = 'iob')
+internalOrderBlocksSizeInput = input.int(5, '', group = BLOCKS_GROUP, minval = 1, maxval = 20, inline = 'iob')
+showSwingOrderBlocksInput = input(false, 'Swing Order Blocks', group = BLOCKS_GROUP, tooltip = showSwingOrderBlocksTooltip, inline = 'ob')
+swingOrderBlocksSizeInput = input.int(5, '', group = BLOCKS_GROUP, minval = 1, maxval = 20, inline = 'ob')
+orderBlockFilterInput = input.string('Atr', 'Order Block Filter', group = BLOCKS_GROUP, tooltip = orderBlockFilterTooltip, options = [ATR, RANGE])
+orderBlockMitigationInput = input.string(HIGHLOW, 'Order Block Mitigation', group = BLOCKS_GROUP, tooltip = orderBlockMitigationTooltip, options = [CLOSE, HIGHLOW])
+internalBullishOrderBlockColor = input.color(color.new(#3179f5, 80), 'Internal Bullish OB', group = BLOCKS_GROUP)
+internalBearishOrderBlockColor = input.color(color.new(#f77c80, 80), 'Internal Bearish OB', group = BLOCKS_GROUP)
+swingBullishOrderBlockColor = input.color(color.new(#1848cc, 80), 'Bullish OB', group = BLOCKS_GROUP)
+swingBearishOrderBlockColor = input.color(color.new(#b22833, 80), 'Bearish OB', group = BLOCKS_GROUP)
+
+showFairValueGapsInput = input(false, 'Fair Value Gaps', group = GAPS_GROUP, tooltip = showFairValueGapsTooltip)
+fairValueGapsThresholdInput = input(true, 'Auto Threshold', group = GAPS_GROUP, tooltip = fairValueGapsThresholdTooltip)
+fairValueGapsTimeframeInput = input.timeframe('', 'Timeframe', group = GAPS_GROUP, tooltip = fairValueGapsTimeframeTooltip)
+fairValueGapsBullColorInput = input.color(color.new(#00ff68, 70), 'Bullish FVG', group = GAPS_GROUP)
+fairValueGapsBearColorInput = input.color(color.new(#ff0008, 70), 'Bearish FVG', group = GAPS_GROUP)
+fairValueGapsExtendInput = input.int(1, 'Extend FVG', group = GAPS_GROUP, tooltip = fairValueGapsExtendTooltip, minval = 0)
+
+// [NEW] Volume Inputs
+showVolumeText = input.bool(true, 'Show Volume Text', group = VOL_GROUP)
+vol_len = input.int(20, 'Volume Filter Length', minval = 1, group = VOL_GROUP)
+filterByVolume = input.bool(false, 'Filter Low Volume Zones', tooltip = 'Only show zones with volume higher than average. Applies to Order Blocks.', group = VOL_GROUP)
+
+// [NEW] Multi-Zigzag S/R Inputs
+showConfluence = input.bool(true, 'Show Confluence S/R', group = SR_GROUP)
+zz_tolerance = input.float(3.0, 'Confluence Tolerance %', minval=0.1, step=0.1, group = SR_GROUP)
+sr_extend_bars = input.int(50, 'Box Extension', minval=10, group=SR_GROUP)
+
+// Zigzag 1 (Fast)
+show_zz1 = input.bool(true, 'Show ZZ1', inline='1', group=SR_GROUP)
+show_sr1 = input.bool(true, 'Box', inline='1', group=SR_GROUP)
+zz1_prd = input.int(5, 'Period', minval=2, inline='1', group=SR_GROUP)
+zz1_dev = input.float(5.0, 'Dev %', minval=0.1, inline='1', group=SR_GROUP)
+zz1_col = input.color(color.gray, '', inline='1', group=SR_GROUP)
+
+// Zigzag 2 (Medium)
+show_zz2 = input.bool(true, 'Show ZZ2', inline='2', group=SR_GROUP)
+show_sr2 = input.bool(true, 'Box', inline='2', group=SR_GROUP)
+zz2_prd = input.int(13, 'Period', minval=2, inline='2', group=SR_GROUP)
+zz2_dev = input.float(10.0, 'Dev %', minval=0.1, inline='2', group=SR_GROUP)
+zz2_col = input.color(color.blue, '', inline='2', group=SR_GROUP)
+
+// Zigzag 3 (Slow)
+show_zz3 = input.bool(true, 'Show ZZ3', inline='3', group=SR_GROUP)
+show_sr3 = input.bool(true, 'Box', inline='3', group=SR_GROUP)
+zz3_prd = input.int(21, 'Period', minval=2, inline='3', group=SR_GROUP)
+zz3_dev = input.float(15.0, 'Dev %', minval=0.1, inline='3', group=SR_GROUP)
+zz3_col = input.color(color.orange, '', inline='3', group=SR_GROUP)
+
+// [NEW] High Volume Supply/Demand
+HV_GROUP = 'High Volume Supply/Demand'
+show_hv = input.bool(true, 'Show High Vol Box', group=HV_GROUP)
+hv_tf = input.timeframe('D', 'Timeframe', group=HV_GROUP)
+hv_scan_all = input.bool(false, 'Scan Whole Chart', tooltip="Ignores Lookback and scans max history (up to 100k)", group=HV_GROUP)
+hv_lookback = input.int(50, 'Lookback Period', minval=5, maxval=100000, group=HV_GROUP)
+hv_top_n = input.int(3, 'Number of Zones', minval=1, maxval=50, group=HV_GROUP)
+hv_extend_mode = input.string("Right", "Box Extension", options=["Right", "Both", "None"], group=HV_GROUP)
+hv_bull_col = input.color(color.new(color.green, 80), 'Demand Color', group=HV_GROUP)
+hv_bear_col = input.color(color.new(color.red, 80), 'Supply Color', group=HV_GROUP)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//DATA STRUCTURES & VARIABLES (OB/FVG)
+//---------------------------------------------------------------------------------------------------------------------{
+
+// [FIX] MOVED ZZS DEFINITION HERE FOR GLOBAL SCOPE
+type ZZS
+    float price
+    int index
+    float vol
+    box b_box
+    int hitCount 
+    float top    
+    float bot    
+    int layerId
+
+upAndDownVolume() =>
+    posVol = 0.0
+    negVol = 0.0
+    var isBuyVolume = true
+    switch 
+        close > open => isBuyVolume := true
+        close < open => isBuyVolume := false
+    if isBuyVolume
+        posVol := posVol + volume
+    else
+        negVol := negVol - volume
+    posVol + negVol
+
+currentVolume = upAndDownVolume()
+vol_avg = ta.ema(math.abs(currentVolume), 50)
+
+type alerts
+    bool internalBullishOrderBlock = false
+    bool internalBearishOrderBlock = false
+    bool swingBullishOrderBlock = false
+    bool swingBearishOrderBlock = false
+    bool bullishFairValueGap = false
+    bool bearishFairValueGap = false
+
+type fairValueGap
+    float top
+    float bottom
+    int bias
+    box topBox
+    box bottomBox
+    float volume
+
+type trend
+    int bias
+
+type pivot
+    float currentLevel
+    float lastLevel
+    bool crossed
+    int barTime = time
+    int barIndex = bar_index
+    float volume
+
+type orderBlock
+    float barHigh
+    float barLow
+    int barTime
+    int bias
+    float volume
+
+var pivot swingHigh = pivot.new(na, na, false, volume = 0.0)
+var pivot swingLow = pivot.new(na, na, false, volume = 0.0)
+var pivot internalHigh = pivot.new(na, na, false, volume = 0.0)
+var pivot internalLow = pivot.new(na, na, false, volume = 0.0)
+var trend swingTrend = trend.new(0)
+var trend internalTrend = trend.new(0)
+var array<fairValueGap> fairValueGaps = array.new<fairValueGap>()
+var array<float> parsedHighs = array.new<float>()
+var array<float> parsedLows = array.new<float>()
+var array<float> highs = array.new<float>()
+var array<float> lows = array.new<float>()
+var array<int> times = array.new<int>()
+var array<float> volumes = array.new<float>()
+var array<orderBlock> swingOrderBlocks = array.new<orderBlock>()
+var array<orderBlock> internalOrderBlocks = array.new<orderBlock>()
+var array<box> swingOrderBlocksBoxes = array.new<box>()
+var array<box> internalOrderBlocksBoxes = array.new<box>()
+
+var fairValueGapBullishColor = styleInput == MONOCHROME ? color.new(MONO_BULLISH, 70) : fairValueGapsBullColorInput
+var fairValueGapBearishColor = styleInput == MONOCHROME ? color.new(MONO_BEARISH, 70) : fairValueGapsBearColorInput
+var alerts currentAlerts = alerts.new()
+
+if barstate.isfirst
+    if showSwingOrderBlocksInput
+        for index = 1 to swingOrderBlocksSizeInput by 1
+            swingOrderBlocksBoxes.push(box.new(na, na, na, na, xloc = xloc.bar_time, extend = extend.right))
+    if showInternalOrderBlocksInput
+        for index = 1 to internalOrderBlocksSizeInput by 1
+            internalOrderBlocksBoxes.push(box.new(na, na, na, na, xloc = xloc.bar_time, extend = extend.right))
+
+bearishOrderBlockMitigationSource = orderBlockMitigationInput == CLOSE ? close : high
+bullishOrderBlockMitigationSource = orderBlockMitigationInput == CLOSE ? close : low
+atrMeasure = ta.atr(200)
+volatilityMeasure = orderBlockFilterInput == ATR ? atrMeasure : ta.cum(ta.tr) / bar_index
+highVolatilityBar = high - low >= 2 * volatilityMeasure
+parsedHigh = highVolatilityBar ? low : high
+parsedLow = highVolatilityBar ? high : low
+
+parsedHighs.push(parsedHigh)
+parsedLows.push(parsedLow)
+highs.push(high)
+lows.push(low)
+times.push(time)
+volumes.push(currentVolume)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// [NEW] ZIGZAG ENGINE (Ported from ZZ.pine)
+//---------------------------------------------------------------------------------------------------------------------{
+type ZZSettings
+    float  devThreshold
+    int    depth
+    color  lineColor
+    bool   draw = true
+
+type ZZPivot
+    line        ln
+    label       lb
+    bool        isHigh 
+    float       vol
+    chart.point start
+    chart.point end
+
+type ZigZag
+    ZZSettings     settings
+    array<ZZPivot> pivots
+    float        sumVol   = 0
+    ZZPivot        extend   = na
+
+// Helpers
+findPivotPoint(series float src, series float length, simple bool isHigh) =>
+    float pivotPrice = nz(src[length])
+    chart.point result = chart.point.new(na, na, na)
+    if length == 0
+        result := chart.point.new(time, bar_index, pivotPrice)
+    else if length * 2 <= bar_index
+        bool isFound = true
+        for i = 0 to math.abs(length - 1)
+            if (isHigh and src[i] > pivotPrice) or (not isHigh and src[i] < pivotPrice)
+                isFound := false
+                break
+        for i = length + 1 to 2 * length
+            if (isHigh and src[i] >= pivotPrice) or (not isHigh and src[i] <= pivotPrice)
+                isFound := false
+                break
+        if isFound
+            result := chart.point.new(time[length], bar_index[length], pivotPrice)
+    result
+
+calcDev(series float basePrice, series float price) =>
+    float result = 100 * (price - basePrice) / math.abs(basePrice)
+
+makePivotLabel(series bool isHigh, chart.point point, ZZSettings settings) =>
+    label(na)
+
+method updatePivot(ZZPivot this, chart.point end, float vol, ZZSettings settings) =>
+    this.end := end
+    this.vol := vol
+    if not na(this.ln)
+        this.ln.set_second_point(this.end)
+
+newPivot(series chart.point start, series chart.point end, series float vol, series bool isHigh, series ZZSettings settings) =>
+    ZZPivot p = ZZPivot.new(na, na, isHigh, vol, start, end)
+    if settings.draw 
+        p.ln := line.new(start, end, xloc = xloc.bar_time, color = settings.lineColor, width = 1)
+        // p.lb := makePivotLabel(isHigh, end, settings) 
+    p.updatePivot(end, vol, settings)
+    p
+
+method isMorePrice(series ZZPivot this, series chart.point point) => 
+    int m = this.isHigh ? 1 : -1
+    bool result = point.price * m > this.end.price * m
+
+method lastPivot(series ZigZag this) =>
+    int numberOfPivots = this.pivots.size()
+    ZZPivot result = numberOfPivots > 0 ? this.pivots.get(numberOfPivots - 1) : na
+
+method updateLastPivot(series ZigZag this, series chart.point point) =>
+    ZZPivot lastPivot = this.lastPivot()
+    if this.pivots.size() == 1
+        lastPivot.start := point
+        if this.settings.draw
+            lastPivot.ln.set_first_point(point)
+    lastPivot.updatePivot(point, lastPivot.vol + this.sumVol, this.settings)
+    this.sumVol := 0
+
+method newPivotFound(series ZigZag this, series ZZPivot new) =>
+    this.pivots.push(new)
+    this.sumVol := 0
+
+method newPivotPointFound(series ZigZag this, simple bool isHigh, series chart.point point) =>
+    bool result = false
+    ZZPivot lastPivot = this.lastPivot()
+    if not na(lastPivot)
+        if lastPivot.isHigh == isHigh 
+            if lastPivot.isMorePrice(point)
+                this.updateLastPivot(point)
+                result := true
+        else
+            float dev = calcDev(lastPivot.end.price, point.price)
+            if (not lastPivot.isHigh and dev >= this.settings.devThreshold) or (lastPivot.isHigh and dev <= -1 * this.settings.devThreshold)
+                newPivotFound(this, newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
+                result := true
+    else
+        this.newPivotFound(newPivot(point, point, this.sumVol, isHigh, this.settings))
+        result := true
+    result
+
+method tryFindPivot(series ZigZag this, series float src, simple bool isHigh, series int depth) =>
+    chart.point point = findPivotPoint(src, depth, isHigh)
+    bool result = not na(point) and not na(point.price) ? this.newPivotPointFound(isHigh, point) : false
+
+method update(series ZigZag this) =>
+    int depth = math.max(2, math.floor(this.settings.depth / 2))
+    this.sumVol += nz(volume[depth])
+    bool somethingChanged = this.tryFindPivot(high, true, depth)
+    somethingChanged := this.tryFindPivot(low, false, depth) or somethingChanged
+    somethingChanged // Return true if pivot added/updated
+
+//---------------------------------------------------------------------------------------------------------------------}
+// [NEW] MULTI-ZIGZAG S/R CONFLUENCE (Integrated with ZZ Engine)
+//---------------------------------------------------------------------------------------------------------------------{
+var array<ZZS> z1_highs = array.new<ZZS>()
+var array<ZZS> z1_lows = array.new<ZZS>()
+
+var array<ZZS> z2_highs = array.new<ZZS>()
+var array<ZZS> z2_lows = array.new<ZZS>()
+
+var array<ZZS> z3_highs = array.new<ZZS>()
+var array<ZZS> z3_lows = array.new<ZZS>()
+
+updateBoxVisuals(ZZS z, bool isHigh) =>
+    color itemColor = color.gray
+    string labelPrefix = ""
+    bool isVisible = false
+    string lineStyle = line.style_dashed
+    
+    // Style by Layer
+    if z.layerId == 1
+        if show_sr1
+            isVisible := true
+            itemColor := zz1_col
+            labelPrefix := "Z1: "
+    else if z.layerId == 2
+        if show_sr2
+            isVisible := true
+            itemColor := zz2_col
+            labelPrefix := "Z2: "
+    else if z.layerId == 3
+        if show_sr3
+            isVisible := true
+            itemColor := zz3_col
+            labelPrefix := "Z3: "
+            
+    // Style by Consensus (Self-History)
+    if z.hitCount >= 2
+        lineStyle := line.style_solid
+        // Optional: Make it look "Stronger"
+        // itemColor := isHigh ? color.red : color.green // If user wants standard S/R colors for strong zones?
+        // Let's stick to Layer Color for now to maintain identity, as requested.
+        
+    // Apply Visuals
+    if not na(z.b_box)
+        if isVisible
+            z.b_box.set_border_color(itemColor)
+            z.b_box.set_bgcolor(color.new(itemColor, 80)) // Consistent opacity
+            z.b_box.set_border_style(lineStyle)
+            z.b_box.set_text(labelPrefix + str.tostring(math.round(z.vol, 2)))
+            z.b_box.set_text_color(itemColor)
+        else
+            // Hide completely
+            z.b_box.set_border_color(color.new(color.gray, 100))
+            z.b_box.set_bgcolor(color.new(color.gray, 100))
+            z.b_box.set_text("")
+            
+processZigZagSR(ZZPivot p, int layerId, array<ZZS> highsArr, array<ZZS> lowsArr) =>
+    // [FIX] Use Start Point (Confirmed Pivot), not End Point (Developing).
+    // If p is the NEW leg (just added), p.start is the Swing Point that confirmed.
+    float price = p.start.price
+    int idx = p.start.index
+    // Use volume? p.vol is leg volume. 
+    // We might want volume at the pivot bar.
+    // Simplifying to use leg volume for now or 0. Users prefer specific volume? 
+    // Ideally we'd get volume[bar_index - idx] but that's complex in function.
+    // Let's use p.start volume if available (requires modifying ZZPivot to store start volume? No)
+    // p.vol is fine for now.
+    float cur_vol = p.vol 
+
+    // Logic Inversion:
+    // If p.isHigh (Leg is UP: Low -> High), then Start is LOW (Support).
+    // If !p.isHigh (Leg is DOWN: High -> Low), then Start is HIGH (Resistance).
+    
+    if not p.isHigh // New Leg is Down -> Start was High -> Resistance
+        bool matchFound = false
+        for [i, zz] in highsArr
+            float diff = math.abs(price - zz.price) / zz.price * 100
+            if diff <= zz_tolerance 
+                matchFound := true
+                float newTop = math.max(price, zz.top)
+                float newBot = math.min(price, zz.bot)
+                if newTop == newBot
+                    newTop := newTop * 1.001
+                    newBot := newBot * 0.999
+                zz.top := newTop
+                zz.bot := newBot
+                zz.vol := zz.vol + cur_vol
+                zz.hitCount := zz.hitCount + 1
+                zz.index := idx
+                // LayerId is constant in this mode
+                box.delete(zz.b_box)
+                zz.b_box := box.new(zz.index, zz.top, bar_index + sr_extend_bars, zz.bot, xloc=xloc.bar_index, text_size=size.small)
+                updateBoxVisuals(zz, true)
+        
+        if not matchFound
+            float p_top = price * 1.001
+            float p_bot = price * 0.999
+            box newBox = box.new(idx, p_top, bar_index + sr_extend_bars, p_bot, xloc=xloc.bar_index, text_size=size.small)
+            ZZS newZZ = ZZS.new(price, idx, cur_vol, newBox, 1, p_top, p_bot, layerId)
+            updateBoxVisuals(newZZ, true)
+            highsArr.push(newZZ)
+            if highsArr.size() > 20
+                highsArr.shift()
+
+    else // New Leg is Up -> Start was Low -> Support
+        bool matchFound = false
+        for [i, zz] in lowsArr
+            float diff = math.abs(price - zz.price) / zz.price * 100
+            if diff <= zz_tolerance
+                matchFound := true
+                float newTop = math.max(price, zz.top)
+                float newBot = math.min(price, zz.bot)
+                if newTop == newBot
+                    newTop := newTop * 1.001
+                    newBot := newBot * 0.999
+                zz.top := newTop
+                zz.bot := newBot
+                zz.vol := zz.vol + cur_vol
+                zz.hitCount := zz.hitCount + 1
+                zz.index := idx
+                box.delete(zz.b_box)
+                zz.b_box := box.new(zz.index, zz.top, bar_index + sr_extend_bars, zz.bot, xloc=xloc.bar_index, text_size=size.small)
+                updateBoxVisuals(zz, false)
+        
+        if not matchFound
+            float p_top = price * 1.001
+            float p_bot = price * 0.999
+            box newBox = box.new(idx, p_top, bar_index + sr_extend_bars, p_bot, xloc=xloc.bar_index, text_size=size.small)
+            ZZS newZZ = ZZS.new(price, idx, cur_vol, newBox, 1, p_top, p_bot, layerId)
+            updateBoxVisuals(newZZ, false)
+            lowsArr.push(newZZ)
+            if lowsArr.size() > 20
+                lowsArr.shift()
+
+//---------------------------------------------------------------------------------------------------------------------}
+//EXECUTION
+//---------------------------------------------------------------------------------------------------------------------{
+// Existing OB/FVG Logic
+leg(int size) =>
+    var leg = 0
+    newLegHigh = high[size] > ta.highest(size)
+    newLegLow = low[size] < ta.lowest(size)
+    if newLegHigh
+        leg := BEARISH_LEG
+    else if newLegLow
+        leg := BULLISH_LEG
+    leg
+
+startOfNewLeg(int leg) => ta.change(leg) != 0
+startOfBearishLeg(int leg) => ta.change(leg) == -1
+startOfBullishLeg(int leg) => ta.change(leg) == +1
+
+getCurrentStructure(int size, bool internal = false) =>
+    currentLeg = leg(size)
+    newPivot = startOfNewLeg(currentLeg)
+    pivotLow = startOfBullishLeg(currentLeg)
+    pivotHigh = startOfBearishLeg(currentLeg)
+    if newPivot
+        if pivotLow
+            pivot p_ivot = internal ? internalLow : swingLow
+            p_ivot.lastLevel := p_ivot.currentLevel
+            p_ivot.currentLevel := low[size]
+            p_ivot.crossed := false
+            p_ivot.barTime := time[size]
+            p_ivot.barIndex := bar_index[size]
+            p_ivot.volume := currentVolume[size] 
+        else
+            pivot p_ivot = internal ? internalHigh : swingHigh
+            p_ivot.lastLevel := p_ivot.currentLevel
+            p_ivot.currentLevel := high[size]
+            p_ivot.crossed := false
+            p_ivot.barTime := time[size]
+            p_ivot.barIndex := bar_index[size]
+            p_ivot.volume := currentVolume[size] 
+
+deleteOrderBlocks(bool internal = false) =>
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+    for [index, eachOrderBlock] in orderBlocks
+        bool crossedOderBlock = false
+        if eachOrderBlock.bias == BEARISH and high > eachOrderBlock.barHigh and close > eachOrderBlock.barHigh
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBearishOrderBlock := true
+            else
+                currentAlerts.swingBearishOrderBlock := true
+        if eachOrderBlock.bias == BULLISH and low < eachOrderBlock.barLow and close < eachOrderBlock.barLow
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBullishOrderBlock := true
+            else
+                currentAlerts.swingBullishOrderBlock := true
+        if crossedOderBlock
+            orderBlocks.remove(index)
+
+storeOrdeBlock(pivot p_ivot, bool internal = false, int bias) =>
+    if not internal and showSwingOrderBlocksInput or internal and showInternalOrderBlocksInput
+        array<float> a_rray = na
+        int parsedIndex = na
+        if bias == BEARISH
+            a_rray := parsedHighs.slice(p_ivot.barIndex, bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.max())
+        else
+            a_rray := parsedLows.slice(p_ivot.barIndex, bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.min())
+        float obVol = volumes.get(parsedIndex)
+        orderBlock o_rderBlock = orderBlock.new(parsedHighs.get(parsedIndex), parsedLows.get(parsedIndex), times.get(parsedIndex), bias, obVol)
+        array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+        if orderBlocks.size() >= 100
+            orderBlocks.pop()
+        orderBlocks.unshift(o_rderBlock)
+
+drawOrderBlocks(bool internal, float volLimit) =>
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+    orderBlocksSize = orderBlocks.size()
+    if orderBlocksSize > 0
+        maxOrderBlocks = internal ? internalOrderBlocksSizeInput : swingOrderBlocksSizeInput
+        array<orderBlock> parsedOrdeBlocks = orderBlocks.slice(0, math.min(maxOrderBlocks, orderBlocksSize))
+        array<box> b_oxes = internal ? internalOrderBlocksBoxes : swingOrderBlocksBoxes
+        for [index, eachOrderBlock] in parsedOrdeBlocks
+            bool showBlock = not filterByVolume or math.abs(eachOrderBlock.volume) >= volLimit
+            if showBlock
+                orderBlockColor = styleInput == MONOCHROME ? eachOrderBlock.bias == BEARISH ? color.new(MONO_BEARISH, 80) : color.new(MONO_BULLISH, 80) : internal ? eachOrderBlock.bias == BEARISH ? internalBearishOrderBlockColor : internalBullishOrderBlockColor : eachOrderBlock.bias == BEARISH ? swingBearishOrderBlockColor : swingBullishOrderBlockColor
+                box b_ox = b_oxes.get(index)
+                b_ox.set_top_left_point(chart.point.new(eachOrderBlock.barTime, na, eachOrderBlock.barHigh))
+                b_ox.set_bottom_right_point(chart.point.new(last_bar_time, na, eachOrderBlock.barLow))
+                b_ox.set_border_color(internal ? na : orderBlockColor)
+                b_ox.set_bgcolor(orderBlockColor)
+                if showVolumeText
+                    b_ox.set_text("OB-vol: " + str.tostring(math.round(math.abs(eachOrderBlock.volume), 2)))
+                    b_ox.set_text_color(color.white)
+                    b_ox.set_text_size(size.small)
+
+displayStructure(bool internal = false) =>
+    pivot p_ivot = internal ? internalHigh : swingHigh
+    trend t_rend = internal ? internalTrend : swingTrend
+    if ta.crossover(close, p_ivot.currentLevel) and not p_ivot.crossed
+        p_ivot.crossed := true
+        t_rend.bias := BULLISH
+        if internal and showInternalOrderBlocksInput or not internal and showSwingOrderBlocksInput
+            storeOrdeBlock(p_ivot, internal, BULLISH)
+    p_ivot := internal ? internalLow : swingLow
+    if ta.crossunder(close, p_ivot.currentLevel) and not p_ivot.crossed
+        p_ivot.crossed := true
+        t_rend.bias := BEARISH
+        if internal and showInternalOrderBlocksInput or not internal and showSwingOrderBlocksInput
+            storeOrdeBlock(p_ivot, internal, BEARISH)
+
+fairValueGapBox(leftTime, rightTime, topPrice, bottomPrice, boxColor, volString) =>
+    b = box.new(chart.point.new(leftTime, na, topPrice), chart.point.new(rightTime + fairValueGapsExtendInput * (time - time[1]), na, bottomPrice), xloc = xloc.bar_time, border_color = boxColor, bgcolor = boxColor)
+    if showVolumeText
+        b.set_text(volString)
+        b.set_text_color(color.white)
+        b.set_text_size(size.small)
+    b
+
+deleteFairValueGaps() =>
+    for [index, eachFairValueGap] in fairValueGaps
+        bool breakout = false
+        if eachFairValueGap.bias == BULLISH and low < eachFairValueGap.bottom and close < eachFairValueGap.bottom
+            breakout := true
+        if eachFairValueGap.bias == BEARISH and high > eachFairValueGap.top and close > eachFairValueGap.top
+            breakout := true
+        if breakout
+            eachFairValueGap.topBox.delete()
+            eachFairValueGap.bottomBox.delete()
+            fairValueGaps.remove(index)
+
+drawFairValueGaps() =>
+    [lastClose, lastOpen, lastTime, currentHigh, currentLow, currentTime, last2High, last2Low] = request.security(syminfo.tickerid, fairValueGapsTimeframeInput, [close[1], open[1], time[1], high[0], low[0], time[0], high[2], low[2]], lookahead = barmerge.lookahead_on)
+    barDeltaPercent = (lastClose - lastOpen) / (lastOpen * 100)
+    newTimeframe = timeframe.change(fairValueGapsTimeframeInput)
+    threshold = fairValueGapsThresholdInput ? ta.cum(math.abs(newTimeframe ? barDeltaPercent : 0)) / bar_index * 2 : 0
+    bullishFairValueGap = currentLow > last2High and lastClose > last2High and barDeltaPercent > threshold and newTimeframe
+    bearishFairValueGap = currentHigh < last2Low and lastClose < last2Low and -barDeltaPercent > threshold and newTimeframe
+    [s_vol] = request.security(syminfo.tickerid, fairValueGapsTimeframeInput, [volume[1]], lookahead=barmerge.lookahead_on)
+    float signedVol = (lastClose > lastOpen ? 1 : -1) * s_vol
+    if bullishFairValueGap
+        currentAlerts.bullishFairValueGap := true
+        volStr = "FVG-vol: " + str.tostring(math.round(math.abs(signedVol), 2))
+        fairValueGaps.unshift(fairValueGap.new(currentLow, last2High, BULLISH, fairValueGapBox(lastTime, currentTime, currentLow, math.avg(currentLow, last2High), fairValueGapBullishColor, volStr), fairValueGapBox(lastTime, currentTime, math.avg(currentLow, last2High), last2High, fairValueGapBullishColor, volStr), signedVol))
+    if bearishFairValueGap
+        currentAlerts.bearishFairValueGap := true
+        volStr = "FVG-vol: " + str.tostring(math.round(math.abs(signedVol), 2))
+        fairValueGaps.unshift(fairValueGap.new(currentHigh, last2Low, BEARISH, fairValueGapBox(lastTime, currentTime, currentHigh, math.avg(currentHigh, last2Low), fairValueGapBearishColor, volStr), fairValueGapBox(lastTime, currentTime, math.avg(currentHigh, last2Low), last2Low, fairValueGapBearishColor, volStr), signedVol))
+
+// --- Execute OB/FVG ---
+if showFairValueGapsInput
+    deleteFairValueGaps()
+getCurrentStructure(swingsLengthInput, false)
+getCurrentStructure(5, true)
+if showInternalOrderBlocksInput
+    displayStructure(true)
+if showSwingOrderBlocksInput
+    displayStructure()
+if showInternalOrderBlocksInput
+    deleteOrderBlocks(true)
+if showSwingOrderBlocksInput
+    deleteOrderBlocks()
+if showFairValueGapsInput
+    drawFairValueGaps()
+if barstate.islastconfirmedhistory or barstate.islast
+    if showInternalOrderBlocksInput
+        drawOrderBlocks(true, vol_avg)
+    if showSwingOrderBlocksInput
+        drawOrderBlocks(false, vol_avg)
+
+// --- Execute Zigzag Engine ---
+newInstance(ZZSettings s) => ZigZag.new(s, array.new<ZZPivot>())
+
+var s1 = ZZSettings.new(zz1_dev, zz1_prd, zz1_col, show_zz1)
+var s2 = ZZSettings.new(zz2_dev, zz2_prd, zz2_col, show_zz2)
+var s3 = ZZSettings.new(zz3_dev, zz3_prd, zz3_col, show_zz3)
+
+var z1 = newInstance(s1)
+var z2 = newInstance(s2)
+var z3 = newInstance(s3)
+
+// EXECUTION update
+if true // Always execute to maintain state
+    // Update State
+    int s1_count = z1.pivots.size()
+    z1.update()
+    if (show_zz1 or show_sr1) and z1.pivots.size() > s1_count
+        processZigZagSR(z1.pivots.get(z1.pivots.size()-1), 1, z1_highs, z1_lows)
+
+    int s2_count = z2.pivots.size()
+    z2.update()
+    if (show_zz2 or show_sr2) and z2.pivots.size() > s2_count
+        processZigZagSR(z2.pivots.get(z2.pivots.size()-1), 2, z2_highs, z2_lows)
+
+    int s3_count = z3.pivots.size()
+    z3.update()
+    if (show_zz3 or show_sr3) and z3.pivots.size() > s3_count
+        processZigZagSR(z3.pivots.get(z3.pivots.size()-1), 3, z3_highs, z3_lows)
+
+
+//---------------------------------------------------------------------------------------------------------------------}
+// [NEW] HIGH VOLUME S/D LOGIC
+//---------------------------------------------------------------------------------------------------------------------{
+// Function to find Top N Vol Bars within Lookback on the REQUESTED Timeframe
+findTopVolBoxes(int lb, int n) =>
+    // HYBRID FIX:
+    // "var" arrays inside request.security can sometimes reset or behave unexpectedly in certain runtimes.
+    // To guarantee robustness, we use a Stateless Loop check.
+    // Pine Script limits historical access to 5000 bars.
+    // We cap the scan at 4999 bars. This covers ~13 years of Daily data or ~3 days of 1m data.
+    // This is sufficient for finding major Supply/Demand levels.
+    
+    // Arrays for results
+    a_times = array.new_int()
+    a_tops = array.new_float()
+    a_bots = array.new_float()
+    a_bulls = array.new_bool()
+    a_vols = array.new_float()
+
+    // Strict Cap to prevent crashes
+    int safe_lb = math.min(lb, 4999)
+    int scan_size = math.min(safe_lb, bar_index)
+    
+    if scan_size > 0
+        // Copy volumes to working array
+        float[] vol_copy = array.new_float(scan_size)
+        for i = 0 to scan_size - 1
+            vol_copy.set(i, nz(volume[i]))
+        
+        // Find Top N
+        int found = 0
+        while found < n
+            float maxV = vol_copy.max()
+            if maxV <= 0 or na(maxV)
+                break
+            
+            int idx = vol_copy.indexof(maxV)
+            
+            if idx >= 0
+                a_times.push(time[idx])
+                a_tops.push(high[idx])
+                a_bots.push(low[idx])
+                a_bulls.push(close[idx] > open[idx])
+                a_vols.push(maxV)
+                
+                vol_copy.set(idx, -1.0)
+                found += 1
+            else
+                break
+            
+    [a_times, a_tops, a_bots, a_bulls, a_vols]
+
+var array<box> hv_boxes = array.new_box()
+
+if show_hv
+    // Get HTF Data (Arrays)
+    int eff_lb = hv_scan_all ? 100000 : hv_lookback
+    [arr_times, arr_tops, arr_bots, arr_bulls, arr_vols] = request.security(syminfo.tickerid, hv_tf, findTopVolBoxes(eff_lb, hv_top_n))
+    
+    // Draw Boxes (Only on last bar update)
+    if barstate.islast
+        // Clear Old
+        for bx in hv_boxes
+            bx.delete()
+        hv_boxes.clear()
+        
+        // Check if we have data
+        // Note: request.security with arrays might return 'na' if something fails, but usually ok.
+        if arr_times.size() > 0
+            for i = 0 to arr_times.size() - 1
+                // Extract
+                int b_time = arr_times.get(i)
+                float t = arr_tops.get(i)
+                float b = arr_bots.get(i)
+                bool isBull = arr_bulls.get(i)
+                float vol = arr_vols.get(i)
+                
+                // Define Color
+                color c_col = isBull ? hv_bull_col : hv_bear_col
+                string txt = "Max Vol (" + hv_tf + "): " + str.tostring(vol, format.volume)
+                
+                string _ext = extend.none
+                if hv_extend_mode == "Right"
+                    _ext := extend.right
+                else if hv_extend_mode == "Both"
+                    _ext := extend.both
+
+                // Create Box
+                box bx = box.new(b_time, t, time, b, xloc=xloc.bar_time, 
+                     extend = _ext,
+                     border_color = c_col, 
+                     bgcolor = c_col,
+                     text = txt, // Or remove text if too cluttered? User asked for high vol boxes.
+                     text_color = color.white,
+                     text_size = size.small
+                     )
+                hv_boxes.push(bx)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// [NEW] CROSS-CONFLUENCE SYSTEM
+//---------------------------------------------------------------------------------------------------------------------{
+type ZoneCandidate
+    float top
+    float bot
+    string src     // "OB", "Z1", "Z2", "Z3"
+    int id         // To identify unique layers
+
+type Confluence
+    float top
+    float bot
+    string label
+    box b_box
+
+var array<Confluence> globalConfluences = array.new<Confluence>()
+
+method addCandidate(array<ZoneCandidate> arr, float top, float bot, string src, int id) =>
+    arr.push(ZoneCandidate.new(top, bot, src, id))
+
+// Helper to check valid overlap between two ranges
+minMaxOverlap(float t1, float b1, float t2, float b2) =>
+    float maxBot = math.max(b1, b2)
+    float minTop = math.min(t1, t2)
+    minTop >= maxBot ? true : false
+
+// Helper to get overlap coordinates
+getOverlapCoords(float t1, float b1, float t2, float b2) =>
+    [math.min(t1, t2), math.max(b1, b2)]
+
+findCrossConfluence() =>
+    if showConfluence
+        // 1. Clear old
+        for c in globalConfluences
+            c.b_box.delete()
+        globalConfluences.clear()
+
+        // 2. Gather ALL current visible zones
+        candidates = array.new<ZoneCandidate>()
+
+        // SWING OBs (Limit to last 5 for performance)
+        int ob_cnt = swingOrderBlocks.size()
+        if showSwingOrderBlocksInput and ob_cnt > 0
+            for i = 0 to math.min(5, ob_cnt - 1)
+                ob = swingOrderBlocks.get(i)
+                candidates.addCandidate(ob.barHigh, ob.barLow, "OB", 0)
+
+        // Zigzag Arrays
+        // Z1
+        if show_sr1
+            for z in z1_highs
+                candidates.addCandidate(z.top, z.bot, "Z1", 1)
+            for z in z1_lows
+                candidates.addCandidate(z.top, z.bot, "Z1", 1)
+        // Z2
+        if show_sr2
+            for z in z2_highs
+                candidates.addCandidate(z.top, z.bot, "Z2", 2)
+            for z in z2_lows
+                candidates.addCandidate(z.top, z.bot, "Z2", 2)
+        // Z3
+        if show_sr3
+            for z in z3_highs
+                candidates.addCandidate(z.top, z.bot, "Z3", 3)
+            for z in z3_lows
+                candidates.addCandidate(z.top, z.bot, "Z3", 3)
+
+        // 3. Find Intersections
+        // Algorithm: Quadratic check O(N^2) - OK for N < 50
+        int N = candidates.size()
+        if N > 1
+            for i = 0 to N - 2
+                for j = i + 1 to N - 1
+                    c1 = candidates.get(i)
+                    c2 = candidates.get(j)
+
+                    // Must be different layers to count as "Cross-Confluence" 
+                    // (e.g. Z1 vs Z2, or OB vs Z1)
+                    if c1.id != c2.id
+                        if minMaxOverlap(c1.top, c1.bot, c2.top, c2.bot)
+                            // Found Overlap
+                            [oTop, oBot] = getOverlapCoords(c1.top, c1.bot, c2.top, c2.bot)
+                            
+                            // Visual
+                            box confBox = box.new(bar_index, oTop, bar_index + sr_extend_bars, oBot,
+                                 border_color = color.yellow,
+                                 bgcolor = color.new(color.yellow, 70),
+                                 text = "CONF: " + c1.src + "+" + c2.src,
+                                 text_color = color.black,
+                                 text_size = size.small
+                                 )
+                            globalConfluences.push(Confluence.new(oTop, oBot, "", confBox))
+
+// Execute Confluence Finder on Last Bar
+if barstate.islast
+    findCrossConfluence()
